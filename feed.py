@@ -20,10 +20,23 @@ def google(site):
 
 # (source, feed url). Google News is the backup, and the only route for House of Heat.
 FEEDS = [("Sneaker News", "https://sneakernews.com/feed/"),
+         ("Sneaker News", "https://sneakernews.com/?s=air+max+1000&feed=rss2"),
          ("Complex", "https://www.complex.com/index.xml"),
          ("Sneaker News", google("sneakernews.com")),
          ("Complex", google("complex.com")),
          ("House of Heat", google("houseofheat.co"))]
+
+
+def picture(it):
+    """The article's picture, if the feed has one (Google News feeds don't)."""
+    for c in it:
+        tag = c.tag.rsplit("}", 1)[-1]
+        if c.get("url") and (tag in ("content", "thumbnail") or
+                             (tag == "enclosure" and c.get("type", "").startswith("image"))):
+            return c.get("url")
+    body = "".join(c.text or "" for c in it if c.tag.rsplit("}", 1)[-1] in ("encoded", "description"))
+    m = re.search(r"""<img[^>]+src=["'](https?://[^"']+)""", body)
+    return html.unescape(m.group(1)) if m else None
 
 
 def parse(xml, source):
@@ -40,17 +53,26 @@ def parse(xml, source):
         except Exception:
             when = 0
         key = source + "|" + re.sub(r"\W+", "", title.lower())  # same story from two feeds posts once
-        out.append({"key": key, "title": title, "link": link, "source": source, "when": when})
+        shown = re.sub(r"\s+[-|]\s+House of Heat\S*$", "", title, flags=re.I)
+        out.append({"key": key, "title": shown, "link": link, "source": source, "when": when,
+                    "image": picture(it)})
     return out
 
 
 def post(a):
-    body = {"content": (f"<@&{ROLE_ID}> " if ROLE_ID else "") + f"**{a['source']}**: {a['title']}\n{a['link']}",
-            "allowed_mentions": {"roles": [ROLE_ID] if ROLE_ID else []}}
+    # a card with a clickable headline, so the long link is never shown
+    card = {"author": {"name": a["source"]}, "title": a["title"][:250], "url": a["link"], "color": 0x57F287}
+    if a["image"]:
+        card["image"] = {"url": a["image"]}
+    if a["when"]:
+        card["timestamp"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(a["when"]))
+    body = {"embeds": [card], "allowed_mentions": {"roles": [ROLE_ID] if ROLE_ID else []}}
+    if ROLE_ID:
+        body["content"] = f"<@&{ROLE_ID}>"
     sent = False
     for i, hook in enumerate(HOOKS):
         if i:  # no role ping on the friend's server
-            body = {"content": f"**{a['source']}**: {a['title']}\n{a['link']}", "allowed_mentions": {"parse": []}}
+            body = {"embeds": [card], "allowed_mentions": {"parse": []}}
         try:
             requests.post(hook, json=body, timeout=15).raise_for_status()
             sent = True
